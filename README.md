@@ -1,161 +1,119 @@
 # LTC : The Linux Terminal in C
 
-### 1. Display :
+A small interactive shell written in C: builtins, programs in the foreground
+and background, pipes, I/O redirection, job control, signals, history and
+TAB completion.
 
-<img src="./terminal.jpeg"></img>
+<img src="docs/images/terminal.jpeg"></img>
 
-### 2. Builtin Commands:
-<ol>
-<li>cd</li>
-	Commands handled:
-<ul>
-<li>cd</li>
-<li>cd ..</li>
-<li>cd folder_name</li>
-<li>cd ~</li>
-<li>cd ~/folder_name</li>
-<li>cd ./folder_name</li>
-<li>cd ../folder_name</li>
-<li>cd absolute path</li>
-</ul>
-<br>
-<li>pwd</li>
-Commands handled:
-<ul>
-<li>pwd</li>
-</ul>
-<br>
-<li>echo</li>
-Commands handled:
-<ul>
-<li>echo ...</li>
-<li> ... => ALL POSSIBLE SENTENCES WITH TABS/SPACES</li>
-</ul>
-</ol>
+## Build and run
 
-### 3. ls Command :
-<h3>ls</h3>
-	Commands handled:
-<ul>
-<li>ls FLAGS</li>
-<li>ls .. FLAGS</li>
-<li>ls . FLAGS</li>
-<li>ls ~/folder_name  FLAGS</li>
-<li>ls DIRECTORY-1 DIRECTORY-2</li>
-<li>ls File_name</li>
-<li>ls ../folder_name</li>
-</ul>
+```bash
+make        # builds ./ltc
+./ltc       # or: make run
+```
 
-FLAGS : -a/-l/-la/-al are handled.<br> And the ordering does'nt matter of the files and flags in the command.
+Linux is the target (`pinfo` reads `/proc`). Everything else also builds and
+runs on macOS.
 
-### 4. System commands with/without Arguments
+## Code layout
 
-1. Foreground processes
-<br>
-<img src="./fg.jpeg"></img>
-2. Background processes
-<br>
-<img src="./bg.jpeg"></img>
+```
+include/            one header per module, each describing its API
+src/
+  main.c            the read -> parse -> execute loop
+  ui/
+    prompt.c        "user@host:~/dir took 3s$ "
+    input.c         raw-mode line editor (backspace, TAB, Ctrl+C, Ctrl+D)
+    autocomplete.c  TAB completion of file / directory names
+  core/
+    parser.c        "a ; b & c"  and  "cmd < in | cmd2 >> out"  -> structs
+    executor.c      fork/exec, pipes, redirection, running builtins
+    jobs.c          background job table, SIGCHLD reaping, fg waiting
+    signals.c       what the shell catches / ignores / resets for children
+    history.c       last 20 commands in <home>/history.txt
+  builtins/
+    builtins.c      name -> function table (+ `help`)
+    basic.c         pwd, echo, history, exit
+    cd.c            cd
+    ls.c            ls
+    discover.c      discover
+    pinfo.c         pinfo
+    job_control.c   jobs, sig, fg, bg
+  util/
+    paths.c         home directory and '~' expansion
+    utils.c         string helpers and sorted directory listing
+```
 
-The combination of both is also handed :).
+How a line flows through the shell:
 
-### 5. pinfo Command
+1. `input_read_line()` reads keys until Enter (TAB calls `autocomplete_line()`).
+2. `split_segments()` cuts the line at `;` (foreground) and `&` (background).
+3. `parse_pipeline()` turns each segment into `Command`s with `argv` and redirections.
+4. `execute_pipeline()` runs a lone builtin in the shell itself, and forks
+   everything else into its own process group, wired together with pipes.
+5. Foreground jobs get the terminal until they finish or are stopped (Ctrl+Z);
+   background jobs go into the job table and are reported when they exit.
 
-<h3>pinfo</h3>
-Commands handled:
-<ul>
-<li>pinfo</li>
-<li>pinfo PROCCESS_ID</li>
-</ul>
+Adding a builtin: write `int builtin_x(int argc, char **argv)` in
+`src/builtins/`, declare it in `include/builtins.h`, and add a row to the table
+in `src/builtins/builtins.c`.
 
-<img src="./pinfo.jpeg"></img>
+## Features
 
-### 6. Finished Background Proccess
+### Builtins
 
-<h3>Background proccess handler</h3>
-Commands handled:
-<ul>
-<li>All commands with & after them</li>
-</ul>
+| Command | Usage |
+|---|---|
+| `cd` | `cd`, `cd ~`, `cd ~/dir`, `cd ..`, `cd .`, `cd -`, `cd dir`, `cd /abs/path` |
+| `pwd` | prints the current directory |
+| `echo` | prints its arguments; runs of spaces/tabs collapse to one space |
+| `ls` | `ls [-a] [-l] [paths...]`; `-la`/`-al` and any order of flags and paths |
+| `discover` | `discover [dir] [-d] [-f] ["name"]` – recursive search, like `find` |
+| `pinfo` | `pinfo [pid]` – pid, state, virtual memory, executable path |
+| `history` | the last 10 commands (20 are kept in `history.txt`) |
+| `jobs` | `jobs [-r] [-s]` – background jobs, running and/or stopped |
+| `sig` | `sig <job> <signal-number>` – send a signal to a job |
+| `fg` | `fg <job>` – bring a job to the foreground |
+| `bg` | `bg <job>` – resume a stopped job in the background |
+| `help`, `exit` | list builtins / quit |
 
-<img src="./bg.jpeg"></img>
+`~` means the directory the shell was started from.
 
-### 7. Discover Command :
-<h3>discover</h3>
-	Commands handled:
-<ul>
-<li>discover FLAGS</li>
-<li>discover .. FLAGS</li>
-<li>discover . FLAGS</li>
-<li>discover ~/folder_name  FLAGS</li>
-<li>discover DIRECTORY "file_name"</li>
-<li>discover "File_name"</li>
-<li>discover ../folder_name "file_name" FLAGS</li>
-</ul>
+### Programs, foreground and background
 
-FLAGS : -d/-f are handled.<br> And the ordering does'nt matter of the files and flags in the command.
+<img src="docs/images/fg.jpeg"></img>
+<img src="docs/images/bg.jpeg"></img>
 
-### 8. History
-<h3>history</h3>
-<img src="./history.jpeg"></img> 
+Any other command is run with `execvp`. Ending a command with `&` runs it in
+the background; when it finishes the shell prints
+`<name> with pid <pid> exited normally|abnormally`. A foreground command that
+takes 1 second or more shows `took Ns` in the next prompt.
 
-It gives the latest 10 instructions .<br> It stores latest 20 instructions in a file named "history.txt" in running folder.
+<img src="docs/images/pinfo.jpeg"></img>
 
-My code is <b>Modular</b> in terms that i have made seperate functions for all the builting/fg/bg commands but all these functions exist in a single file 
-<br> named as <b>TerminalinC.c</b> .
+### I/O redirection and pipes
 
-### 9. I/O Redirection
-<h3>I/O Redirection</h3>
-<img src="./io.jpeg"></img> 
+<img src="docs/images/io.jpeg"></img>
+<img src="docs/images/pipe.jpeg"></img>
 
-Output : > Input : < Append : >> .
-<br> It can handle multiple < , > and >> combinations.
-<br>
+`<`, `>` and `>>` work on any command of a pipeline, and any number of commands
+can be joined with `|`. Builtins work inside pipelines too (`ls -l | wc -l`).
 
-### 10. PIPES
-<h3>PIPES</h3>
-Contains both specification 2 and 3 of assignment 3.
-<img src="./pipe.jpeg"></img> 
+### History
 
-<br> It can handle multiple pipes with I/O redirection. (In the starting command and the end command).
+<img src="docs/images/history.jpeg"></img>
 
-### 11. USER DEFINED COMMANDS
-<h4>USER DEFINED COMMANDS</h4>
- 
-Commands Implemented : 
-<ul>
-<li>jobs</li>
-<li>sig</li>
-<li>fg</li>
-<li>bg</li>
-</ul>
+### Signals
 
-<!-- <img src="userdef.jpeg"></img>  -->
+* **Ctrl+C** – interrupts the foreground job; at the prompt it clears the line.
+* **Ctrl+Z** – stops the foreground job and moves it to the job list.
+* **Ctrl+D** – exits the shell (on an empty line).
 
-<br>1. It gives all the proccesses running in the background.
-<br>2. Moves the background to the foreground using fg
-<br>3. Changes stopped process in backround to running in background
-<br>4. Sends different signals to the background processes using sig .
+### Autocomplete
 
+<img src="docs/images/auto.jpeg"></img>
 
-### 12. SIGNALS
-<h4>USER DEFINED COMMANDS</h4>
- 
-Commands Implemented : 
-<ul>
-<li>CTRL + C</li>
-<li>CTRL + Z</li>
-<li>CTRL + D</li>
-</ul>
-
-<!-- <img src="userdef.jpeg"></img>  -->
-
-<br>CTRL + Z stops the running fg process and sends it to background.
-<br>CTRL + C interuppts the running fg process.
-<br>CTRL + D logs out from running shell.
-
-### 13. AUTOCOMPLETE
-<h4>AUTOCOMPLETE</h4>
- It shows the recommendations of the files as the user<br> types and presses tab key.
-
-<img src="./auto.jpeg"></img> 
+Pressing TAB completes the last word as a file or directory name. With one
+match the name is completed (with a trailing `/` for directories); with several
+matches they are listed and the common prefix is filled in.
